@@ -28,12 +28,12 @@ If you are new to the project, start here:
 1. Follow the Performance Oriented Software Guide.
 2. Make the code correct, fast, and simple for users.
 3. Design numerical code with data layout and performance in mind from the beginning.
-4. There's a  `clang-format` configuration provided. Use it at your discretion.
-5. Functions are verbs. Types are nouns.
+4. A `clang-format` configuration is provided. Use it at your discretion.
+5. Prefer verb names for functions and noun names for types.
 6. Prefer values, RAII, and standard library types over manual resource management.
 7. Use `const` wherever it communicates intent.
 8. Prefer references for non-null borrowed objects.
-9. Use pointers only when null or reseating is meaningful.
+9. Use pointers when null or reseating is meaningful, or when a low-level interface requires them.
 10. Never use raw owning pointers in normal code.
 11. Avoid allocation in hot loops.
 12. Keep computation separate from I/O, logging, plotting, and user interaction.
@@ -85,7 +85,7 @@ A fast implementation starts with a sensible data representation.
 
 As a general guide, the public API should be easy to remember and difficult to misuse.
 
-- Functions are actions and start with verbs.
+- Functions are actions and usually start with verbs; simple accessors may use property names.
 - Types are nouns.
 - Important inputs should be obvious in the function signature.
 - Make ownership explicit.
@@ -105,6 +105,10 @@ output type that makes ownership and mutation explicit.
 Mutation is acceptable when it is materially better than copying, especially in performance
 critical code. The important rule is that mutation must be visible to the caller, not hidden
 as a side effect.
+
+Use `[[nodiscard]]` when ignoring the result is likely a mistake. Examples include a lookup
+result, a newly created view, or a status that callers need to check. Leave the result
+unmarked when it is normal to call the function for its side effects alone.
 
 ## Dependencies
 
@@ -128,7 +132,7 @@ Dependencies increase:
 
 ## ABI, C APIs, and Low-Level Features
 
-Raw pointers, raw arrays, manual memory management, unusual layout attributes, packed
+Raw owning pointers, raw arrays, manual memory management, unusual layout attributes, packed
 structures, and similar low-level features should normally be used only when required by:
 
 - an ABI;
@@ -155,7 +159,6 @@ For C-compatible APIs:
 
 - Use **clang-format** for formatting.
 - Use **clang-tidy** for everyday static analysis.
-
 - Keep code within 100 columns unless the project configuration says otherwise.
 - Use blank lines to separate logical groups of statements.
 - Prefer a few clear intermediate statements over one dense expression.
@@ -289,7 +292,7 @@ contexts; do not create them. Macros, when unavoidable, use `UPPER_SNAKE_CASE` w
 project-specific prefix. Name source and header files descriptively in lowercase with
 underscores.
 
-## 3. Files, Headers, and Includes
+## Files, Headers, and Includes
 
 Header files define interfaces. Source files define implementations. Keep dependencies
 clear and local.
@@ -300,20 +303,19 @@ clear and local.
 - Do not rely on transitive includes.
 - Keep public API declarations near the top of a header.
 - Keep implementation details in source files or internal namespaces.
-- Avoid putting large function bodies in headers unless they must be templates, `constexpr`,
-  or performance critical inline definitions.
+- Keep large function bodies out of headers unless the definition needs to be visible to callers.
 
 ### Include guards
 
 Use include guards in headers.
 
 ```cpp
-#ifndef RENDER_MESH_RENDERER_H_
-#define RENDER_MESH_RENDERER_H_
+#ifndef RENDER_MESH_RENDERER_HPP_
+#define RENDER_MESH_RENDERER_HPP_
 
-...
+// Header declarations go here.
 
-#endif // RENDER_MESH_RENDERER_H_
+#endif // RENDER_MESH_RENDERER_HPP_
 ```
 
 ### Include order
@@ -352,9 +354,9 @@ library.
 ### Header contents and the preprocessor
 
 A header must include everything needed to compile it in isolation. Test this directly
-where practical. Put declarations in headers and definitions in source files unless a
-definition must be visible for templates, is `constexpr`, or is a small performance-critical
-inline function.
+where practical. Put non-template definitions in source files by default. Define `constexpr`
+functions in headers unless they are local to a single source file. Keep other definitions in
+headers when needed for template instantiation or a deliberate inline fast path.
 
 Avoid macros. Prefer typed constants, `constexpr` functions, templates, and enums. Never use
 a macro to form a public C++ API. If a macro is required for conditional compilation,
@@ -364,21 +366,22 @@ not allow it to alter control flow unexpectedly.
 Do not use C++ modules unless the project build and supported toolchains have deliberately
 adopted them.
 
-## 4. Namespaces
+## Namespaces
 
 Use project namespaces to organise code.
-
 
 - Avoid broad `using namespace` directives in source files.
 - Use anonymous namespaces for source-file-local helpers.
 - Keep namespace nesting shallow.
 - Do not use inline namespaces unless there is a clear versioning need.
-- Do not place project declarations in `std` or another library's namespace.
+- Do not add declarations to `std` or another library's namespace except through a
+  customisation point explicitly permitted by the standard or the library.
 - Avoid mutable namespace-scope state and global singletons.
 - Objects with static storage duration should normally be constant-initialised and trivially
   destructible. Prefer function-local statics when runtime initialisation is genuinely
   needed, while accounting for their hidden first-use cost.
-## 5. Ownership, Lifetimes, and RAII
+
+## Ownership, Lifetimes, and RAII
 
 Make ownership obvious. Prefer values and RAII over manual resource management.
 
@@ -386,7 +389,8 @@ Make ownership obvious. Prefer values and RAII over manual resource management.
 - Prefer standard library containers over manual memory management.
 - Use `std::unique_ptr<T>` for unique ownership.
 - Use `std::shared_ptr<T>` only when ownership is genuinely shared.
-- Do not use raw owning pointers.
+- Do not expose ownership through raw pointers in normal C++ interfaces. When a low-level
+  API transfers ownership of a resource to you, wrap its handle in an RAII type.
 - Do not manually pair `new` and `delete` in normal code.
 - Use constructors to establish invariants.
 - Use destructors to release resources.
@@ -412,20 +416,21 @@ Use references and pointers to express borrowing clearly:
 
 - Use `const T&` for non-null read-only borrowed objects.
 - Use `T&` for non-null mutable borrowed objects.
-- Use `T*` when null is meaningful or when reseating is needed.
-- Use a container reference only when the function specifically requires that container's
-  interface, rather than merely its elements.
-- A raw pointer is non-owning unless it crosses a C or hardware boundary whose contract says
-  otherwise.
-- A pointer, reference, or iterator into a container does not own the referenced data. Do
-  not use it after the container is destroyed, moved, or modified by an operation that
-  invalidates it. In particular, `std::vector` reallocation invalidates all pointers,
-  references, and iterators into its elements. Erasing elements may invalidate those at or
-  after the erased position. Consult the container's invalidation rules before retaining
-  access across a mutation.
+- Use `T*` when null or reseating is meaningful, or when a low-level interface requires a pointer.
+- Use `std::span<T>` or `std::span<const T>` when borrowing only the elements of a contiguous
+  range. Use a container reference only when the function needs that container's interface.
+- Treat a raw pointer as non-owning unless an explicit low-level contract says otherwise.
+- A pointer, reference, or iterator into a container does not own the referenced data.
+  Check the container's invalidation rules before retaining access across a move or mutation.
+  For example, `std::vector` reallocation invalidates all pointers, references, and iterators
+  into its elements; erasure invalidates those at or after the erased position.
 
 ```cpp
-double calculate_mean(std::span<const double> values) {
+std::optional<double> calculate_mean(std::span<const double> values) {
+    if (values.empty()) {
+        return std::nullopt;
+    }
+
     double sum = 0.0;
     for (const double value : values) {
         sum += value;
@@ -451,21 +456,23 @@ operation that can invalidate them. Make the owner lifetime clear at the API bou
 
 ```cpp
 std::string_view bad_name() {
-    return std::string("temporary");  // Dangling view.
+    return std::string("temporary"); // Dangling view.
 }
 
 const Mesh& bad_mesh() {
-    return Mesh{};  // Dangling reference.
+    return Mesh{}; // Dangling reference before C++26; compilation error in C++26.
 }
 ```
 
 Prefer returning an owning value when the result must outlive the source.
 
-## 6. Const Correctness
+## Const Correctness
 
 Use `const` to make intent clear.
 
-- Mark read-only parameters as `const`.
+- Use `const T&`, `const T*`, or a view of `const` elements for read-only borrows.
+- Omit `const` on by-value parameters in declarations. In definitions, leave a by-value
+  parameter non-`const` if the function may move from it or return it by value.
 - Mark member functions as `const` when they do not mutate logical state.
 - Prefer `const` local variables where it improves understanding.
 
@@ -486,7 +493,7 @@ class Mesh {
 Do not use `const` mechanically when it makes code noisier without improving
 understanding.
 
-## 7. Containers and Data Structures
+## Containers and Data Structures
 
 Prefer explicit, typed data structures over flexible containers.
 
@@ -501,7 +508,8 @@ Prefer explicit, typed data structures over flexible containers.
 - Prefer `std::array<T, N>` for fixed-size arrays.
 - Prefer `std::string` for owned text.
 - Prefer `std::string_view` for borrowed read-only text.
-- Prefer references to standard containers for ordinary borrowed container inputs.
+- Prefer views for borrowed elements; use a container reference when the container's own
+  interface is required.
 - Avoid raw arrays except at ABI or low-level interoperability boundaries.
 - Choose containers based on access pattern, memory layout, and cache behaviour.
 - Reserve capacity when the final size is known or can be estimated.
@@ -556,9 +564,9 @@ conditionals.
 - For a closed enum, handle every enumerator explicitly and normally omit `default`. This
   allows compiler warnings to identify switches that need updating when an enumerator is
   added.
-- Use `default` when values outside the known cases are possible or when the switch is
-  intentionally non-exhaustive. Handle an unexpected value explicitly rather than silently
-  ignoring it.
+- An enum value need not correspond to a named enumerator. If an unexpected value can
+  reach an otherwise exhaustive switch, handle it after the switch to preserve missing-case
+  warnings. Use `default` for an intentionally non-exhaustive switch.
 - Do not fall through from one case to another implicitly. Use `[[fallthrough]]` when
   fallthrough is deliberate, or combine case labels when they have identical behaviour.
 - End each non-falling case with `break`, `return`, or another obvious control transfer.
@@ -576,6 +584,7 @@ switch (interpolation_type) {
     case EInterpolationType::cubic:
         return interpolate_cubic(samples);
 }
+return std::unexpected(EInterpolationError::unknown_type);
 ```
 
 ### Initialisation and conversions
@@ -584,9 +593,10 @@ switch (interpolation_type) {
 - Prefer brace initialisation when it prevents narrowing, but do not force one syntax where
   it reduces readability.
 - Use `nullptr`, never `NULL` or `0`, for a null pointer.
-- Use C++ casts. Use `static_cast` for checked-at-compile-time conversions,
-  `dynamic_cast` only for a genuine polymorphic runtime check, and `const_cast` only when
-  required by a correct legacy interface. Keep `reinterpret_cast` at low-level boundaries.
+- Use `static_cast` for explicit conversions that do not require a runtime type check.
+  It does not check whether a value fits the destination type. Use `dynamic_cast` for a
+  genuine polymorphic runtime check and `const_cast` only when required by a correct
+  legacy interface. Keep `reinterpret_cast` at low-level boundaries.
 - Do not use C-style casts.
 - Treat signed/unsigned, floating/integer, and narrowing conversions as deliberate
   operations. Check ranges when the value is not already guaranteed.
@@ -640,17 +650,19 @@ render(scene, camera, true);
 
 Prefer explicit failure over silent recovery.
 
-Choose the project error mechanism deliberately and use it consistently. Exceptions,
-and status values are acceptable only when they make failure explicit and hard to ignore. 
-Try not mix error models casually across one API. Exceptions must not cross a C ABI, 
-thread entry point, destructor, or other boundary that
-cannot safely propagate them. Destructors and cleanup functions must not fail.
+Choose the project error mechanism deliberately and use it consistently. Exceptions and
+status values are acceptable only when they make failure explicit and hard to ignore.
+Try not to mix error models casually across one API. Exceptions must not cross a C ABI,
+thread entry point, destructor, or other boundary that cannot safely propagate them.
+Destructors must not throw.
 
-- Return explicit error values for recoverable external failures.
+- Report recoverable external failures through the API's documented error mechanism.
 - Use `std::optional<T>` when the only question is whether a value exists.
 - Use status or expected-style return values when an operation can fail with meaningful
   diagnostic information.
-- Use assertions for programmer invariants that should never fail in valid code.
+- Use assertions for programmer invariants that should never fail in valid code. `assert`
+  is disabled when `NDEBUG` is defined; do not rely on it to validate external input or
+  to perform required side effects.
 - Do not continue with questionable data when an error could change the physical or
   numerical meaning of a result.
 - Treat warnings as failures in normal project development and testing.
@@ -658,7 +670,7 @@ cannot safely propagate them. Destructors and cleanup functions must not fail.
 Example:
 
 ```cpp
-std::optional<int> find_node_index(const Mesh& mesh, NodeId node_id);
+[[nodiscard]] std::optional<int> find_node_index(const Mesh& mesh, NodeId node_id);
 ```
 
 For internal invariants:
@@ -671,7 +683,7 @@ assert(index < values.size());
 ### Undefined behaviour
 
 Avoid out-of-bounds access, uninitialised values, signed integer overflow, invalid shifts,
-use-after-free, use-after-move, invalid object lifetimes, alignment or aliasing violations,
+use-after-free, invalid object lifetimes, alignment or aliasing violations,
 and data races. Do not rely on behaviour that is not guaranteed by the selected C++ standard.
 
 Validate external indices, sizes, and ranges before using them. Keep unchecked fast paths
@@ -680,8 +692,10 @@ preconditions with assertions where appropriate. Use sanitizers and compiler war
 find undefined behaviour during development.
 
 ```cpp
-// Check before converting or indexing.
-assert(index < values.size());
+// The external index is already a std::size_t. Check before indexing.
+if (index >= values.size()) {
+    throw std::out_of_range("Index is outside the value range");
+}
 const double value = values[index];
 ```
 
@@ -769,6 +783,16 @@ enable important performance specialisation.
 - Do not specialise templates in namespace `std` unless the standard explicitly permits the
   exact specialisation.
 
+Use `requires` to state template requirements explicitly,
+to document intent and produce earlier, better compilation errors.
+
+```cpp
+template <class T>
+    requires(std::integral<T> || std::floating_point<T>)
+void calculate_histogram(std::span<const T> samples, T lower_bound, T upper_bound,
+                         std::span<std::size_t> bin_counts);
+```
+
 Use `auto` when it improves readability or avoids repeating an obvious type. Do not use
 `auto` when the concrete type is important context for the reader.
 
@@ -790,8 +814,11 @@ Be explicit about ownership transfer and copying.
 
 - Avoid unnecessary copies of large objects.
 - Use move semantics for ownership transfer.
-- Do not use moved-from objects except to destroy or assign to them.
-- Do not call `std::move` on local return values unless it is needed.
+- Do not rely on a moved-from object's previous value. Unless the type documents stronger
+  guarantees, only destroy it, assign to it, or use operations whose preconditions are known
+  to hold. For example, you can call `clear()` on a moved-from `std::vector`.
+- Return a local by name when returning it by value. Adding `std::move` can prevent named
+  return value optimisation.
 - Prefer passing small cheap values by value.
 - Prefer passing large read-only values by `const T&`.
 - Prefer returning values when ownership is transferred to the caller.
@@ -825,9 +852,7 @@ for (int sample_index = 0; sample_index < num_samples; ++sample_index) {
 
 ## Comments and Documentation
 
-Keep comments minimal. There is no need to narrate obvious code. The code should explain itself wherever possible.
-
-
+Keep comments minimal. The code should explain itself wherever possible.
 
 Comments are useful for:
 
@@ -846,9 +871,9 @@ Do not narrate obvious code:
 index++;
 ```
 
-Use **Doxygen** for API documentation. Public-facing functions, classes, and interfaces should be documented where their purpose, 
-parameters, assumptions, or behaviour are not immediately obvious from the interface. 
-Try and add additional information rather than simply repeat the function signature. For example:
+Use **Doxygen** for API documentation. Document public functions, classes, and interfaces
+when their purpose, assumptions, or behaviour are not immediately obvious from the interface.
+For example:
 
 ```cpp
 /**
@@ -858,17 +883,17 @@ Try and add additional information rather than simply repeat the function signat
  * Equivalent to fill_from_img_subpx but takes centre coordinates rather than
  * the top-left corner, and stores both pixel coordinates and values in ss_def.
  *
- * @param ss_def     Destination subset where pixel coordinates and values are stored.
+ * @param[out] ss_def Destination subset where pixel coordinates and values are stored.
  * @param cx         X-coordinate of the CENTRE of the subset in the image.
  * @param cy         Y-coordinate of the CENTRE of the subset in the image.
  * @param interp_def Interpolator for the image from which to sample pixel data.
  */
-void fill_from_centre_coords(subset::Pixels &ss_def,
-                             const double cx, const double cy,
-                             const Interpolator &interp_def);
+void fill_from_centre_coords(subset::Pixels& ss_def, double cx, double cy,
+                             const Interpolator& interp_def);
 ```
 
-Prefer documenting contracts, assumptions, units, ownership, and non-obvious behaviour over restating names and types already visible in the declaration.
+Prefer documenting contracts, assumptions, units, ownership, and non-obvious behaviour over
+restating names and types already visible in the declaration.
 
 Public documentation should be more thorough than inline comments. Document where relevant:
 
